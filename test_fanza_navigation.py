@@ -18,6 +18,37 @@ class ImmediateWait:
 
 
 class FanzaNavigationTests(unittest.TestCase):
+    def test_unrelated_yes_on_product_page_is_never_clicked(self):
+        self.driver.current_url = self.product
+        yes = MagicMock()
+        yes.text = "はい"
+        element = MagicMock()
+        element.text = "Title"
+        element.get_attribute.return_value = "Circle"
+        self.driver.find_elements.side_effect = lambda by, selector: [yes] if by == app.By.XPATH else [element]
+        self.assertFalse(app.fanza_age_page(self.driver))
+        self.assertIsNone(app.fanza_yes_button(self.driver))
+        app.open_fanza_product(self.driver, self.product)
+        yes.click.assert_not_called()
+        self.driver.get.assert_called_once_with(self.product)
+
+    def test_age_url_inside_login_return_path_is_not_confirmation(self):
+        for url in (
+            "https://accounts.dmm.co.jp/service/login/password/=/path=https://www.dmm.co.jp/age_check/",
+            "https://www.dmm.co.jp/product/?return=/age_check/",
+            "https://example.test/age_check/",
+        ):
+            with self.subTest(url=url):
+                self.driver.current_url = url
+                self.assertFalse(app.fanza_age_page(self.driver))
+                self.assertIsNone(app.fanza_yes_button(self.driver))
+        self.driver.find_elements.assert_not_called()
+
+    def test_readiness_timeout_identifies_wait_stage(self):
+        self.driver.execute_script.return_value = "loading"
+        with self.assertRaisesRegex(app.TimeoutException, "遷移完了待ち"):
+            app.wait_fanza_ready(self.driver)
+
     def setUp(self):
         self.wait = patch.object(app, "WebDriverWait", ImmediateWait)
         self.wait.start()

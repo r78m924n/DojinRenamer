@@ -16,7 +16,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import TimeoutException
 
-__version__ = "1.1.2"
+__version__ = "1.1.3"
 PAGE_LOAD_TIMEOUT = 30
 
 
@@ -111,11 +111,18 @@ FANZA_YES = (By.XPATH, "//a[contains(normalize-space(.),'はい')] | //button[co
 
 
 def fanza_age_page(driver):
-    url = driver.current_url.lower()
-    return "age_check" in url or "/age" in url or bool(fanza_yes_button(driver))
+    # 商品ページの「はい」や、ログインURL内の戻り先は判定に使わない。
+    url = urlsplit(driver.current_url)
+    return (
+        url.hostname in {"www.dmm.co.jp", "dmm.co.jp", "www.fanza.jp", "fanza.jp"}
+        and any(part in {"age", "age_check", "age_check.html"}
+                for part in url.path.lower().split("/"))
+    )
 
 
 def fanza_yes_button(driver):
+    if not fanza_age_page(driver):
+        return None
     return next((button for button in driver.find_elements(*FANZA_YES)
                  if button.is_displayed() and button.is_enabled()), None)
 
@@ -136,12 +143,18 @@ def wait_fanza_ready(driver):
         previous = url
         return stable >= 2
 
-    WebDriverWait(driver, PAGE_LOAD_TIMEOUT).until(ready)
+    try:
+        WebDriverWait(driver, PAGE_LOAD_TIMEOUT).until(ready)
+    except TimeoutException as e:
+        raise TimeoutException(f"FANZAの遷移完了待ちがタイムアウトしました: {driver.current_url}") from e
 
 
 def confirm_fanza_age(driver):
     if fanza_age_page(driver):
-        button = WebDriverWait(driver, PAGE_LOAD_TIMEOUT).until(fanza_yes_button)
+        try:
+            button = WebDriverWait(driver, PAGE_LOAD_TIMEOUT).until(fanza_yes_button)
+        except TimeoutException as e:
+            raise TimeoutException(f"FANZAの年齢確認ボタン待ちがタイムアウトしました: {driver.current_url}") from e
         print("  → FANZA年齢確認: はいをクリックします。", flush=True)
         button.click()
     wait_fanza_ready(driver)
