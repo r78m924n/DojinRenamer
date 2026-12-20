@@ -95,6 +95,8 @@ class MetadataSafetyTests(unittest.TestCase):
             stack.enter_context(patch.object(app, "load_cookies", return_value=True))
             stack.enter_context(patch.object(app, "save_cookies"))
             stack.enter_context(patch.object(app, "WebDriverWait"))
+            # 作品情報JSONは該当なし扱いにし、テストで実通信しない。
+            stack.enter_context(patch.object(app, "fetch_dlsite_api", return_value={}))
             download = stack.enter_context(patch.object(app, "download_image"))
             stack.enter_context(patch("builtins.input", return_value=""))
             stack.enter_context(patch("builtins.print"))

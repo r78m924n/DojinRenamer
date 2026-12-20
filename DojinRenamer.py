@@ -16,7 +16,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import TimeoutException
 
-__version__ = "1.1.4"
+__version__ = "1.2.0"
 PAGE_LOAD_TIMEOUT = 30
 
 
@@ -78,10 +78,7 @@ def get_dlsite_direct_thumb(cid):
 def download_image(url, save_path):
     if not url: return
     try:
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        }
-        r = requests.get(url, headers=headers, timeout=15)
+        r = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=15)
         if r.status_code == 200:
             with open(save_path, "wb") as f:
                 f.write(r.content)
@@ -267,8 +264,39 @@ def dlsite_product_info(driver):
     return info
 
 
-def fetch_dlsite(driver, cid):
-    print(f"🌐 FETCH DLsite: {cid}")
+DLSITE_API = "https://www.dlsite.com/maniax/api/=/product.json?workno={cid}"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+
+def fetch_dlsite_api(cid):
+    """DLsite公式の作品情報JSON。フロア（maniax/aix/pro等）やページの作りに左右されない。
+    更新情報はJSONに含まれない（update_date はファイル更新以外でも変わる）ため取らない。"""
+    try:
+        r = requests.get(DLSITE_API.format(cid=cid), headers={"User-Agent": USER_AGENT}, timeout=15)
+        r.raise_for_status()
+        items = r.json()
+    except (requests.RequestException, ValueError) as e:
+        print(f"  ⚠ 作品情報JSON取得失敗: {type(e).__name__}: {e}", flush=True)
+        return {}
+    work = next((x for x in items if isinstance(x, dict) and str(x.get("workno", "")).upper() == cid), None) \
+        if isinstance(items, list) else None
+    if not work:
+        print("  ⚠ 作品情報JSONに該当作品がありません。", flush=True)
+        return {}
+    thumb = (work.get("image_main") or {}).get("url") or ""
+    if thumb.startswith("//"):
+        thumb = "https:" + thumb
+    return {
+        "title": (work.get("work_name") or "").strip(),
+        "circle": (work.get("maker_name") or "").strip(),
+        "format": (work.get("work_type_string") or "").strip(),
+        "release_date": (work.get("regist_date") or "")[:10].replace("-", "/"),
+        "thumb": thumb,
+    }
+
+
+def fetch_dlsite_page(driver, cid):
+    """作品ページから読める項目を返す。エラーページなら None。"""
     url = f"https://www.dlsite.com/maniax/work/=/product_id/{cid}.html"
     open_product_page(driver, url)
     time.sleep(2)
@@ -282,14 +310,12 @@ def fetch_dlsite(driver, cid):
         except: pass
 
     if "error" in driver.current_url and "age" not in driver.current_url:
-        print("   -> 🔒 アクセス制限/404のため、作品情報を取得できません。")
+        print("   -> 🔒 作品ページはアクセス制限/404です。")
         return None
 
-    data = {"cid": cid, "url": url, "circle": "", "title": "", "format": "", "release_date": "", "update_date": "", "version": "", "thumb": ""}
-
-    try: data["title"] = driver.find_element(By.ID, "work_name").text
-    except Exception as e:
-        print(f"  ⚠ タイトル取得失敗: {type(e).__name__}: {e}", flush=True)
+    data = {}
+    try: data["title"] = driver.find_element(By.ID, "work_name").text.strip()
+    except Exception: pass
     info = dlsite_product_info(driver)
 
     # サークル名（同人）またはブランド名（VJ等）の最初のリンク
@@ -299,8 +325,7 @@ def fetch_dlsite(driver, cid):
             data["circle"] = text_of(maker.find_element(By.TAG_NAME, "a"))
         else:
             data["circle"] = text_of(driver.find_element(By.CSS_SELECTOR, ".maker_name a"))
-    except Exception as e:
-        print(f"  ⚠ サークル名取得失敗: {type(e).__name__}: {e}", flush=True)
+    except Exception: pass
 
     # 作品形式は最初のタグのみ
     try:
@@ -317,30 +342,48 @@ def fetch_dlsite(driver, cid):
         if "販売日" in key:
             if m: data["release_date"] = m.group(0)
         elif "更新情報" in key or "更新日" in key:
-            data["update_date"] = m.group(0) if m else re.sub(r'\s+', ' ', text).strip()
+            data["update_date"] = m.group(0) if m else text
+
+    # サムネイル: OGPタグ → 旧DOM
+    try:
+        data["thumb"] = driver.find_element(By.CSS_SELECTOR, 'meta[property="og:image"]').get_attribute("content")
+    except:
+        try:
+            thumb_url = driver.find_element(By.CSS_SELECTOR, ".product-slider-data div[data-src]").get_attribute("data-src")
+            data["thumb"] = "https:" + thumb_url if thumb_url.startswith("//") else thumb_url
+        except: pass
+    return data
+
+
+def fetch_dlsite(driver, cid):
+    """作品情報JSONを優先し、JSONにない項目（更新情報など）だけ作品ページで補う。"""
+    print(f"🌐 FETCH DLsite: {cid}")
+    url = f"https://www.dlsite.com/maniax/work/=/product_id/{cid}.html"
+    data = {"cid": cid, "url": url, "circle": "", "title": "", "format": "", "release_date": "", "update_date": "", "version": "", "thumb": ""}
+    data.update({k: v for k, v in fetch_dlsite_api(cid).items() if v})
+    from_api = has_required_metadata(data)
+
+    try:
+        page = fetch_dlsite_page(driver, cid)
+    except Exception as e:
+        if not from_api:
+            raise
+        print(f"  ⚠ 作品ページ取得失敗（作品情報JSONで続行）: {type(e).__name__}: {e}", flush=True)
+        page = {}
+    if page is None and not from_api:
+        return None
+    for key, value in (page or {}).items():
+        if value and not data.get(key):
+            data[key] = value
+
+    if not data["title"]: print("  ⚠ タイトル取得失敗", flush=True)
+    if not data["circle"]: print("  ⚠ サークル名取得失敗", flush=True)
 
     m = re.search(r'[Vv]er\.?\s*([0-9]+(?:\.[0-9]+)*[a-zA-Z]?)', data["title"])
     if m: data["version"] = f"Ver{m.group(1)}"
-
-	# ==========================================
-    # 🌟 サムネイル取得（OGPメタタグ対応版）
-    # ==========================================
-    try:
-        # 最優先: OGPタグ（共有用メタタグ）から取得。webp等にも確実に対応
-        og_image = driver.find_element(By.CSS_SELECTOR, 'meta[property="og:image"]')
-        data["thumb"] = og_image.get_attribute("content")
-    except:
-        try:
-            # 予備: 従来のDOMからの取得
-            thumb_elem = driver.find_element(By.CSS_SELECTOR, ".product-slider-data div[data-src]")
-            thumb_url = thumb_elem.get_attribute("data-src")
-            if thumb_url.startswith("//"): thumb_url = "https:" + thumb_url
-            data["thumb"] = thumb_url
-        except: 
-            # 最終手段: URL直接生成
-            data["thumb"] = get_dlsite_direct_thumb(cid)
-
-    return data
+    if not data["thumb"]:
+        # 最終手段: URL直接生成
+        data["thumb"] = get_dlsite_direct_thumb(cid)
     return data
 
 def get_metadata(driver, cid):
