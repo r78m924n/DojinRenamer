@@ -16,7 +16,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import TimeoutException
 
-__version__ = "1.1.3"
+__version__ = "1.1.4"
 PAGE_LOAD_TIMEOUT = 30
 
 
@@ -52,8 +52,8 @@ def format_date(s):
     if m: return m.group(0).replace("/", "")
     m = re.search(r"\d{8}", s)
     if m: return m.group(0)
-    m = re.search(r"(\d{4})年(\d{2})月(\d{2})日", s)
-    if m: return f"{m.group(1)}{m.group(2)}{m.group(3)}"
+    m = re.search(r"(\d{4})年(\d{1,2})月(\d{1,2})日", s)
+    if m: return f"{m.group(1)}{int(m.group(2)):02d}{int(m.group(3)):02d}"
     return ""
 
 def clean_title(title):
@@ -248,6 +248,25 @@ def fetch_fanza(driver, cid):
 
     return data
 
+def text_of(element):
+    # 非表示要素でも取れるよう textContent を使う
+    return re.sub(r'\s+', ' ', element.get_attribute("textContent") or "").strip()
+
+
+def dlsite_product_info(driver):
+    """作品情報の項目名 -> 値要素。2026年の新レイアウトと旧テーブルの両方に対応。"""
+    info = {}
+    items = driver.find_elements(By.CSS_SELECTOR, ".c-productInfo__item, #work_outline tr")
+    for item in items:
+        try:
+            key = text_of(item.find_element(By.CSS_SELECTOR, ".c-productInfo__key, th"))
+            value = item.find_element(By.CSS_SELECTOR, ".c-productInfo__value, td")
+        except Exception:
+            continue
+        info.setdefault(key, value)
+    return info
+
+
 def fetch_dlsite(driver, cid):
     print(f"🌐 FETCH DLsite: {cid}")
     url = f"https://www.dlsite.com/maniax/work/=/product_id/{cid}.html"
@@ -271,32 +290,34 @@ def fetch_dlsite(driver, cid):
     try: data["title"] = driver.find_element(By.ID, "work_name").text
     except Exception as e:
         print(f"  ⚠ タイトル取得失敗: {type(e).__name__}: {e}", flush=True)
-    try: data["circle"] = driver.find_element(By.CSS_SELECTOR, ".maker_name a").text
+    info = dlsite_product_info(driver)
+
+    # サークル名（同人）またはブランド名（VJ等）の最初のリンク
+    maker = info.get("サークル名") or info.get("ブランド名")
+    try:
+        if maker is not None:
+            data["circle"] = text_of(maker.find_element(By.TAG_NAME, "a"))
+        else:
+            data["circle"] = text_of(driver.find_element(By.CSS_SELECTOR, ".maker_name a"))
     except Exception as e:
         print(f"  ⚠ サークル名取得失敗: {type(e).__name__}: {e}", flush=True)
 
-    # ID直撃で作品形式を取得
+    # 作品形式は最初のタグのみ
     try:
-        elem = driver.find_element(By.ID, "category_type")
-        data["format"] = elem.text.split()[0] # 最初のブロックのみ
+        if "作品形式" in info:
+            tags = [text_of(e) for e in info["作品形式"].find_elements(By.CSS_SELECTOR, "a, span")]
+            data["format"] = next((t for t in tags if t), "")
+        else:
+            data["format"] = text_of(driver.find_element(By.ID, "category_type")).split()[0]
     except: pass
 
-    # テーブルから日付を取得
-    try:
-        rows = driver.find_elements(By.CSS_SELECTOR, "#work_outline tr")
-        for row in rows:
-            try:
-                th = row.find_element(By.TAG_NAME, "th").text
-                td = row.find_element(By.TAG_NAME, "td").text
-                if "販売日" in th:
-                    m = re.search(r'\d{4}年\d{2}月\d{2}日', td)
-                    if m: data["release_date"] = m.group(0)
-                elif "更新情報" in th or "更新日" in th:
-                    m = re.search(r'\d{4}年\d{2}月\d{2}日', td)
-                    if m: data["update_date"] = m.group(0)
-                    else: data["update_date"] = td.replace("\n", " ").strip()
-            except: continue
-    except: pass
+    for key, value in info.items():
+        text = text_of(value)
+        m = re.search(r'\d{4}年\d{1,2}月\d{1,2}日', text)
+        if "販売日" in key:
+            if m: data["release_date"] = m.group(0)
+        elif "更新情報" in key or "更新日" in key:
+            data["update_date"] = m.group(0) if m else re.sub(r'\s+', ' ', text).strip()
 
     m = re.search(r'[Vv]er\.?\s*([0-9]+(?:\.[0-9]+)*[a-zA-Z]?)', data["title"])
     if m: data["version"] = f"Ver{m.group(1)}"
