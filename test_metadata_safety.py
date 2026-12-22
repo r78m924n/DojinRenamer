@@ -9,7 +9,7 @@ import DojinRenamer as app
 
 
 class MetadataSafetyTests(unittest.TestCase):
-    def test_queue_only_failure_is_retried_and_recovers_on_next_run(self):
+    def test_failure_is_not_retried_until_queued_again(self):
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             Path("targets").mkdir()
             queue = Path("targets/url.txt")
@@ -20,6 +20,12 @@ class MetadataSafetyTests(unittest.TestCase):
                 fetch.assert_called_once_with(driver, "d_123456")
             self.assertEqual(queue.read_text(encoding="utf-8"), "")
             self.assertIn("TimeoutError", app.load_failures("targets/failed.csv")["D_123456"]["reason"])
+            # failed.csv だけに残るIDは自動で再取得しない。
+            with patch.object(app, "get_metadata") as fetch:
+                self.run_main(driver)
+                fetch.assert_not_called()
+            self.assertIn("D_123456", app.load_failures("targets/failed.csv"))
+            queue.write_text("d_123456\n", encoding="utf-8")
             data = {"cid": "d_123456", "circle": "Circle", "title": "Title"}
             with patch.object(app, "get_metadata", return_value=data) as fetch:
                 self.run_main(driver)
@@ -27,7 +33,36 @@ class MetadataSafetyTests(unittest.TestCase):
             self.assertEqual(app.load_failures("targets/failed.csv"), {})
             self.assertTrue(Path("targets/[Circle][d_123456] Title").is_dir())
 
-    def test_legacy_failure_and_existing_file_are_retried_once(self):
+    def test_failed_dlsite_id_does_not_open_dlsite_for_fanza_files(self):
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            Path("targets").mkdir()
+            Path("targets/d_123456.zip").write_bytes(b"archive")
+            Path("targets/failed.csv").write_text(
+                "cid,reason\nRJ01000000,old failure\n", encoding="utf-8"
+            )
+            driver = MagicMock()
+            data = {"cid": "d_123456", "circle": "Circle", "title": "Title"}
+            with patch.object(app, "get_metadata", return_value=data) as fetch:
+                self.run_main(driver)
+                fetch.assert_called_once_with(driver, "d_123456")
+            opened = [c.args[0] for c in driver.get.call_args_list]
+            self.assertFalse(any("dlsite" in url for url in opened), opened)
+            self.assertIn("RJ01000000", app.load_failures("targets/failed.csv"))
+
+    def test_saved_thumbnails_are_not_targets(self):
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+            Path("targets").mkdir()
+            thumbs = ["[Circle][RJ01000000] Title.jpg", "[Circle][d_123456] Title.webp"]
+            for name in thumbs:
+                Path("targets", name).write_bytes(b"image")
+            driver = MagicMock()
+            with patch.object(app, "get_metadata") as fetch:
+                self.run_main(driver)
+                fetch.assert_not_called()
+            for name in thumbs:
+                self.assertEqual(Path("targets", name).read_bytes(), b"image")
+
+    def test_existing_file_clears_old_failure_record(self):
         with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
             Path("targets").mkdir()
             Path("targets/D_123456.zip").write_bytes(b"archive")
